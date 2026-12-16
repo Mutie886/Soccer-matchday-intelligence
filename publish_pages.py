@@ -3,18 +3,13 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 from datetime import datetime, timezone
-
-try:
-    from pypdf import PdfReader
-except ImportError:
-    PdfReader = None
+from pypdf import PdfReader
 
 
 def extract_from_pdf(pdf_path):
-    """Parse slips and chronological matchday fixtures from the generated @suku PDF."""
-    if PdfReader is None or not pdf_path or not os.path.exists(pdf_path):
+    """Parse all Daily 3.00+ Slips and Chronological Matchday Fixtures from @suku PDF."""
+    if not pdf_path or not os.path.exists(pdf_path):
         return [], []
 
     reader = PdfReader(pdf_path)
@@ -24,6 +19,8 @@ def extract_from_pdf(pdf_path):
     slips = []
     slip_blocks = re.split(r"MATCHDAY SLIP:\s*", full_text)[1:]
     for block in slip_blocks:
+        # Stop before Section 3 if on the same page
+        block = block.split("3. CHRONOLOGICAL MATCHDAY")[0]
         header_m = re.search(
             r"(\d{4}-\d{2}-\d{2})\s*\|\s*COMBINED ODDS:\s*([\d.]+)\s*\|\s*JOINT CONFIDENCE:\s*([\d.]+%)",
             block,
@@ -31,28 +28,33 @@ def extract_from_pdf(pdf_path):
         if not header_m:
             continue
         slip_date, comb_odds, joint_conf = header_m.groups()
+
         legs = []
-        chunks = re.split(r"(?=\b\d{2}:\d{2}\s*\n\s*\|)", block)
-        for ch in chunks:
-            m = re.search(
-                r"(\d{2}:\d{2})\s*\|\s*(.+?)\[(FULL HISTORY|PARTIAL HISTORY|NO HISTORY[^\]]*)\]\s*\|\s*(.+?)\|\s*([\d.]+)\s*\((Betika|OdiBets|Equal \(Both\))\)\s*\|\s*([\d.]+%)\s*\|?\s*EV\s*([+\-\d.%]+)\s*xG\s*([^\n]+)",
-                ch,
-                re.DOTALL,
+        leg_re = re.finditer(
+            r"(\d{2}:\d{2})\s+(.+?)\s*\[(FULL HISTORY|PARTIAL HISTORY|NO HISTORY[^\]]*)\]\s+"
+            r"(OVER[_ ]UNDER[_ ]\d+[_ ]?\d*|BTTS|DNB|1X2|DOUBLE[_ ]CHANCE)\s+"
+            r"(OVER|UNDER|YES|NO|HOME|AWAY|1X|X2|12)\s+"
+            r"([\d.]+)\s*\((Betika|OdiBets|Equal \(Both\))\)\s+"
+            r"([\d.]+%)\s*\|?\s*EV\s*([+\-\d.%]+)\s*xG\s*([^\n]+)",
+            block,
+            re.DOTALL,
+        )
+        for m in leg_re:
+            mkt = " ".join(m.group(4).split()).replace("_", " ")
+            outc = " ".join(m.group(5).split())
+            legs.append(
+                {
+                    "time": m.group(1).strip(),
+                    "match": " ".join(m.group(2).split()),
+                    "history": " ".join(m.group(3).split()),
+                    "selection": f"{mkt}: {outc}",
+                    "odd": m.group(6).strip(),
+                    "bookie": m.group(7).strip(),
+                    "prob": m.group(8).strip(),
+                    "ev": m.group(9).strip(),
+                    "xg": " ".join(m.group(10).split()),
+                }
             )
-            if m:
-                legs.append(
-                    {
-                        "time": m.group(1).strip(),
-                        "match": " ".join(m.group(2).split()),
-                        "history": " ".join(m.group(3).split()),
-                        "selection": " ".join(m.group(4).split()).replace("_", " "),
-                        "odd": m.group(5).strip(),
-                        "bookie": m.group(6).strip(),
-                        "prob": m.group(7).strip(),
-                        "ev": m.group(8).strip(),
-                        "xg": " ".join(m.group(9).split()),
-                    }
-                )
         if legs:
             slips.append(
                 {
@@ -65,28 +67,37 @@ def extract_from_pdf(pdf_path):
 
     # 2. Extract Chronological Matchday Fixtures
     fixtures = []
-    day_sections = re.split(r"MATCHDAY:\s*(\d{4}-\d{2}-\d{2})\s*\(\d+\s*Analyzed Fixtures", full_text)
+    sec3 = full_text.split("3. CHRONOLOGICAL MATCHDAY")[-1]
+    day_sections = re.split(r"MATCHDAY:\s*(\d{4}-\d{2}-\d{2})\s*\(\d+\s*Analyzed Fixtures", sec3)
+
+    row_re = re.compile(
+        r"(\d{2}:\d{2})\s+(.+?)\s*\[(FULL HISTORY|PARTIAL HISTORY|NO HISTORY[^\]]*)\]\s+"
+        r"(TIER \d+:\s*[A-Z ]+?)\s+"
+        r"(OVER[_ ]UNDER[_ ]\d+[_ ]?\d*|BTTS|DNB|1X2|DOUBLE[_ ]CHANCE)\s+"
+        r"(OVER|UNDER|YES|NO|HOME|AWAY|1X|X2|12)\s*@\s*([\d.]+)\s*"
+        r"(Betika|OdiBets|Equal \(Both\))\s+"
+        r"Betika:\s*([\d.]+)\s*OdiBets:\s*([\d.]+)\s+"
+        r"([\d.]+%)\s*\(xG\s*([\d.\s\-]+?)\)\s*"
+        r"Edge\s*([+\-\d.%]+)\s*\|\s*EV\s*([+\-\d.%]+)\s+"
+        r"(Form:.+?)(?=\b\d{2}:\d{2}\b|Published by @suku|MATCHDAY:|$)",
+        re.DOTALL,
+    )
+
     for i in range(1, len(day_sections), 2):
         match_date = day_sections[i].strip()
         sec_text = day_sections[i + 1]
-        row_pattern = re.finditer(
-            r"(\d{2}:\d{2})\s*\n\s*\|\s*(.+?)\n\[(FULL HISTORY|PARTIAL HISTORY|NO HISTORY[^\]]*)\]\s*\n(TIER \d+:\s*[A-Z ]+)\s*\n\s*\|\s*(.+?)\n([A-Z0-9 ]+)\s*@\s*([\d.]+)\s*\n(Betika|OdiBets|Equal \(Both\))\s*\n\s*\|\s*Betika:\s*([\d.]+)\s*\nOdiBets:\s*([\d.]+)\s*\n\s*\|\s*([\d.]+%)\s*\(xG\s*([\d.\s\-]+)\)\s*\nEdge\s*([+\-\d.%]+)\s*\|\s*EV\s*\n?([+\-\d.%]+)\s*\n\s*\|\s*(.+?)(?=\n\d{2}:\d{2}\s*\n|\nPublished by @suku|\nMATCHDAY:|$)",
-            sec_text,
-            re.DOTALL,
-        )
-        for m in row_pattern:
-            market_raw = " ".join(m.group(5).split()).replace("_", " ")
-            outcome_raw = " ".join(m.group(6).split())
-            proof_clean = " ".join(m.group(15).split())
+        for m in row_re.finditer(sec_text):
+            mkt = " ".join(m.group(5).split()).replace("_", " ")
+            outc = " ".join(m.group(6).split())
             fixtures.append(
                 {
                     "date": match_date,
                     "time": m.group(1).strip(),
                     "match": " ".join(m.group(2).split()),
-                    "history": m.group(3).strip().replace("\n", " "),
+                    "history": " ".join(m.group(3).split()),
                     "tier": " ".join(m.group(4).split()),
-                    "market": market_raw,
-                    "selection": f"{market_raw}: {outcome_raw}",
+                    "market": mkt,
+                    "selection": f"{mkt}: {outc}",
                     "odd": m.group(7).strip(),
                     "bookie": m.group(8).strip(),
                     "betika_odd": m.group(9).strip(),
@@ -95,51 +106,11 @@ def extract_from_pdf(pdf_path):
                     "xg": " ".join(m.group(12).split()),
                     "edge": m.group(13).strip(),
                     "ev": m.group(14).strip(),
-                    "proof": proof_clean,
+                    "proof": " ".join(m.group(15).split()),
                 }
             )
+
     return slips, fixtures
-
-
-def extract_from_db():
-    """Fallback: read directly from non-system SQLite tables if PDF parser returns empty."""
-    if not os.path.exists("data/unified_odds.db"):
-        return []
-    conn = sqlite3.connect("data/unified_odds.db")
-    tables = [
-        r[0]
-        for r in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        ).fetchall()
-    ]
-    rows = []
-    if tables:
-        cur = conn.execute(f"SELECT * FROM {tables[0]}")
-        cols = [d[0] for d in cur.description]
-        for r in cur.fetchall():
-            rec = dict(zip(cols, r))
-            rows.append(
-                {
-                    "date": str(rec.get("match_date") or rec.get("date") or datetime.now(timezone.utc).strftime("%Y-%m-%d")),
-                    "time": str(rec.get("kickoff") or rec.get("time") or "—"),
-                    "match": str(rec.get("match") or f"{rec.get('home_team', '')} vs {rec.get('away_team', '')}"),
-                    "history": str(rec.get("history_status") or "VERIFIED"),
-                    "tier": str(rec.get("tier") or "TIER 2: VALUE EDGE"),
-                    "market": str(rec.get("market") or "1X2"),
-                    "selection": str(rec.get("selection") or rec.get("best_pick") or "—"),
-                    "odd": str(rec.get("best_odd") or rec.get("odd") or "—"),
-                    "bookie": str(rec.get("best_bookie") or rec.get("bookie") or "Betika"),
-                    "betika_odd": str(rec.get("betika_odd") or "0.00"),
-                    "odibets_odd": str(rec.get("odibets_odd") or "0.00"),
-                    "prob": str(rec.get("prob") or "—"),
-                    "xg": str(rec.get("xg") or "—"),
-                    "edge": str(rec.get("edge") or "—"),
-                    "ev": str(rec.get("ev") or "—"),
-                    "proof": str(rec.get("analysis") or "Generated by @suku Odds Discrepancy Engine."),
-                }
-            )
-    conn.close()
-    return rows
 
 
 def build_pages():
@@ -154,10 +125,8 @@ def build_pages():
         shutil.copy2(latest_pdf, "docs/latest_magazine.pdf")
 
     slips, fixtures = extract_from_pdf(latest_pdf)
-    if not fixtures:
-        fixtures = extract_from_db()
-
     archive_list = [os.path.basename(p) for p in reversed(pdfs)]
+
     payload = {
         "updated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "latest_pdf": latest_pdf_name,
@@ -190,288 +159,83 @@ def build_pages():
       --muted: #94a3b8;
     }}
     * {{ box-sizing: border-box; }}
-    body {{
-      margin: 0;
-      font-family: 'Inter', system-ui, -apple-system, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-    }}
-    /* Top Navbar */
+    body {{ margin: 0; font-family: 'Inter', system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }}
     .navbar {{
-      background: #0d0f12;
-      border-bottom: 1px solid var(--border);
-      padding: 0.85rem 1.5rem;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 1rem;
-      position: sticky;
-      top: 0;
-      z-index: 50;
+      background: #0d0f12; border-bottom: 1px solid var(--border); padding: 0.85rem 1.5rem;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem;
+      position: sticky; top: 0; z-index: 50;
     }}
-    .brand {{
-      display: flex;
-      align-items: center;
-      gap: 0.6rem;
-      font-size: 1.25rem;
-      font-weight: 800;
-      letter-spacing: -0.02em;
-    }}
+    .brand {{ font-size: 1.25rem; font-weight: 800; letter-spacing: -0.02em; }}
     .brand span {{ color: var(--green-bright); }}
     .nav-actions {{ display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }}
     .btn {{
-      padding: 0.5rem 0.95rem;
-      border-radius: 6px;
-      font-size: 0.85rem;
-      font-weight: 600;
-      text-decoration: none;
-      border: none;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 0.4rem;
+      padding: 0.5rem 0.95rem; border-radius: 6px; font-size: 0.85rem; font-weight: 600;
+      text-decoration: none; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 0.4rem;
     }}
     .btn-green {{ background: var(--green); color: #fff; }}
     .btn-green:hover {{ background: #15803d; }}
     .btn-tg {{ background: #0284c7; color: #fff; }}
     .btn-wa {{ background: #15803d; color: #fff; }}
-    .btn-gold {{ background: var(--gold); color: #111; font-weight: 700; }}
     .btn-dark {{ background: var(--card); color: var(--text); border: 1px solid var(--border); }}
     .btn-dark:hover {{ border-color: var(--green-bright); }}
-
-    /* Promo / Status Ribbon */
     .ribbon {{
-      background: linear-gradient(90deg, #14532d, #166534);
-      padding: 0.55rem 1.5rem;
-      font-size: 0.85rem;
-      display: flex;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 0.5rem;
+      background: linear-gradient(90deg, #14532d, #166534); padding: 0.55rem 1.5rem; font-size: 0.85rem;
+      display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem;
     }}
-
-    /* Main Grid */
     .layout {{
-      max-width: 1320px;
-      margin: 1.5rem auto;
-      padding: 0 1rem;
-      display: grid;
-      grid-template-columns: 330px 1fr;
-      gap: 1.25rem;
+      max-width: 1320px; margin: 1.5rem auto; padding: 0 1rem;
+      display: grid; grid-template-columns: 340px 1fr; gap: 1.25rem;
     }}
-    @media (max-width: 960px) {{
-      .layout {{ grid-template-columns: 1fr; }}
-    }}
-
-    .panel {{
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 1rem;
-      margin-bottom: 1.25rem;
-    }}
-    .panel-title {{
-      font-size: 0.95rem;
-      font-weight: 700;
-      margin: 0 0 0.85rem 0;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      color: #fff;
-    }}
-
-    /* Featured Daily 3.00+ Slip Card */
-    .slip-card {{
-      background: linear-gradient(180deg, #1e293b 0%, #111827 100%);
-      border: 1px solid #334155;
-      border-radius: 10px;
-      padding: 1rem;
-    }}
+    @media (max-width: 960px) {{ .layout {{ grid-template-columns: 1fr; }} }}
+    .panel {{ background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; margin-bottom: 1.25rem; }}
+    .panel-title {{ font-size: 0.95rem; font-weight: 700; margin: 0 0 0.85rem 0; display: flex; align-items: center; justify-content: space-between; color: #fff; }}
+    .slip-card {{ background: linear-gradient(180deg, #1e293b 0%, #111827 100%); border: 1px solid #334155; border-radius: 10px; padding: 0.9rem; }}
     .slip-meta {{
-      display: flex;
-      justify-content: space-between;
-      background: rgba(22, 163, 74, 0.15);
-      border: 1px solid rgba(34, 197, 94, 0.35);
-      padding: 0.5rem 0.7rem;
-      border-radius: 6px;
-      margin-bottom: 0.75rem;
-      font-size: 0.82rem;
+      display: flex; justify-content: space-between; background: rgba(22, 163, 74, 0.15);
+      border: 1px solid rgba(34, 197, 94, 0.35); padding: 0.5rem 0.7rem; border-radius: 6px; margin-bottom: 0.75rem; font-size: 0.82rem;
     }}
-    .slip-leg {{
-      background: var(--card);
-      border-radius: 6px;
-      padding: 0.6rem 0.7rem;
-      margin-bottom: 0.5rem;
-      font-size: 0.82rem;
-      border-left: 3px solid var(--green-bright);
-    }}
-    .slip-leg-top {{ display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 0.25rem; }}
+    .slip-leg {{ background: var(--card); border-radius: 6px; padding: 0.6rem 0.7rem; margin-bottom: 0.5rem; font-size: 0.82rem; border-left: 3px solid var(--green-bright); }}
+    .slip-leg-top {{ display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 0.25rem; gap: 0.4rem; }}
     .slip-leg-sub {{ display: flex; justify-content: space-between; color: var(--muted); font-size: 0.78rem; }}
-
-    /* Filter Pills & Date Strip */
-    .pills {{
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.45rem;
-      margin-bottom: 0.85rem;
-    }}
+    .pills {{ display: flex; flex-wrap: wrap; gap: 0.45rem; margin-bottom: 0.85rem; }}
     .pill {{
-      background: var(--card);
-      color: var(--muted);
-      border: 1px solid var(--border);
-      padding: 0.42rem 0.8rem;
-      border-radius: 6px;
-      font-size: 0.8rem;
-      font-weight: 600;
-      cursor: pointer;
+      background: var(--card); color: var(--muted); border: 1px solid var(--border);
+      padding: 0.42rem 0.8rem; border-radius: 6px; font-size: 0.8rem; font-weight: 600; cursor: pointer;
     }}
-    .pill.active, .pill:hover {{
-      background: var(--green);
-      color: #fff;
-      border-color: var(--green-bright);
-    }}
-
-    .date-bar {{
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(95px, 1fr));
-      gap: 0.45rem;
-      margin-bottom: 1rem;
-    }}
+    .pill.active, .pill:hover {{ background: var(--green); color: #fff; border-color: var(--green-bright); }}
+    .date-bar {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 0.45rem; margin-bottom: 1rem; }}
     .date-tab {{
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 0.5rem 0.4rem;
-      text-align: center;
-      cursor: pointer;
-      font-size: 0.78rem;
-      color: var(--muted);
+      background: var(--card); border: 1px solid var(--border); border-radius: 7px;
+      padding: 0.5rem 0.4rem; text-align: center; cursor: pointer; font-size: 0.78rem; color: var(--muted);
     }}
     .date-tab strong {{ display: block; color: #fff; font-size: 0.85rem; }}
-    .date-tab.active {{
-      background: var(--green);
-      border-color: var(--green-bright);
-      color: #fff;
-    }}
-
-    .search-row {{
-      display: flex;
-      gap: 0.6rem;
-      margin-bottom: 1rem;
-    }}
+    .date-tab.active {{ background: var(--green); border-color: var(--green-bright); color: #fff; }}
+    .search-row {{ display: flex; gap: 0.6rem; margin-bottom: 1rem; }}
     .search-input {{
-      flex: 1;
-      background: var(--card);
-      border: 1px solid var(--border);
-      color: #fff;
-      padding: 0.55rem 0.85rem;
-      border-radius: 6px;
-      font-size: 0.88rem;
+      flex: 1; background: var(--card); border: 1px solid var(--border); color: #fff;
+      padding: 0.55rem 0.85rem; border-radius: 6px; font-size: 0.88rem;
     }}
-
-    /* Matchday Section Header */
     .day-header {{
-      background: linear-gradient(90deg, #15803d, #166534);
-      padding: 0.6rem 0.9rem;
-      border-radius: 7px;
-      font-weight: 700;
-      font-size: 0.9rem;
-      margin: 1rem 0 0.6rem 0;
-      display: flex;
-      justify-content: space-between;
+      background: linear-gradient(90deg, #15803d, #166534); padding: 0.6rem 0.9rem; border-radius: 7px;
+      font-weight: 700; font-size: 0.9rem; margin: 1rem 0 0.6rem 0; display: flex; justify-content: space-between;
     }}
-
-    /* Match Row Card */
-    .match-card {{
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.75rem 0.9rem;
-      margin-bottom: 0.55rem;
-    }}
-    .match-main {{
-      display: grid;
-      grid-template-columns: 65px 1fr auto;
-      align-items: center;
-      gap: 0.75rem;
-    }}
-    @media (max-width: 720px) {{
-      .match-main {{ grid-template-columns: 1fr; }}
-    }}
-    .kickoff {{
-      font-size: 0.82rem;
-      color: var(--muted);
-      font-weight: 600;
-    }}
-    .teams {{
-      font-weight: 700;
-      font-size: 0.95rem;
-      margin-bottom: 0.25rem;
-    }}
-    .badges {{
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.35rem;
-      font-size: 0.72rem;
-    }}
-    .badge {{
-      padding: 0.18rem 0.5rem;
-      border-radius: 4px;
-      font-weight: 700;
-      background: #111827;
-      color: var(--muted);
-      border: 1px solid #374151;
-    }}
+    .match-card {{ background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem 0.9rem; margin-bottom: 0.55rem; }}
+    .match-main {{ display: grid; grid-template-columns: 58px 1fr auto; align-items: center; gap: 0.75rem; }}
+    @media (max-width: 720px) {{ .match-main {{ grid-template-columns: 1fr; }} }}
+    .kickoff {{ font-size: 0.82rem; color: var(--muted); font-weight: 700; }}
+    .teams {{ font-weight: 700; font-size: 0.95rem; margin-bottom: 0.25rem; }}
+    .badges {{ display: flex; flex-wrap: wrap; gap: 0.35rem; font-size: 0.72rem; }}
+    .badge {{ padding: 0.18rem 0.5rem; border-radius: 4px; font-weight: 700; background: #111827; color: var(--muted); border: 1px solid #374151; }}
     .badge-t1 {{ background: rgba(234, 179, 8, 0.18); color: #facc15; border-color: #ca8a04; }}
     .badge-t2 {{ background: rgba(34, 197, 94, 0.18); color: #4ade80; border-color: #16a34a; }}
     .badge-ev {{ background: rgba(56, 189, 248, 0.15); color: #38bdf8; border-color: #0284c7; }}
-
-    .pick-actions {{
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.5rem;
-    }}
-    .pick-pill {{
-      background: #111827;
-      border: 1px solid #374151;
-      padding: 0.42rem 0.75rem;
-      border-radius: 6px;
-      font-size: 0.82rem;
-      font-weight: 700;
-    }}
-    .odd-box {{
-      background: rgba(22, 163, 74, 0.2);
-      border: 1px solid var(--green-bright);
-      color: #4ade80;
-      padding: 0.42rem 0.65rem;
-      border-radius: 6px;
-      font-weight: 800;
-      font-size: 0.85rem;
-    }}
-    .proof-drawer {{
-      display: none;
-      margin-top: 0.75rem;
-      padding-top: 0.75rem;
-      border-top: 1px dashed var(--border);
-      font-size: 0.82rem;
-      color: #cbd5e1;
-      line-height: 1.45;
-    }}
+    .pick-actions {{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }}
+    .pick-pill {{ background: #111827; border: 1px solid #374151; padding: 0.42rem 0.75rem; border-radius: 6px; font-size: 0.82rem; font-weight: 700; color: #f8fafc; }}
+    .odd-box {{ background: rgba(22, 163, 74, 0.2); border: 1px solid var(--green-bright); color: #4ade80; padding: 0.42rem 0.65rem; border-radius: 6px; font-weight: 800; font-size: 0.85rem; }}
+    .proof-drawer {{ display: none; margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px dashed var(--border); font-size: 0.82rem; color: #cbd5e1; line-height: 1.45; }}
     .proof-drawer.open {{ display: block; }}
-    .split-grid {{
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-      gap: 0.5rem;
-      margin-bottom: 0.5rem;
-    }}
-    .split-item {{
-      background: #111827;
-      padding: 0.45rem 0.6rem;
-      border-radius: 5px;
-      border: 1px solid #2e3440;
-    }}
+    .split-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.5rem; margin-bottom: 0.5rem; }}
+    .split-item {{ background: #111827; padding: 0.45rem 0.6rem; border-radius: 5px; border: 1px solid #2e3440; }}
     .archive-list {{ list-style: none; padding: 0; margin: 0; }}
     .archive-list li {{ padding: 0.4rem 0; border-bottom: 1px solid var(--border); font-size: 0.83rem; }}
     .archive-list a {{ color: var(--green-bright); text-decoration: none; }}
@@ -494,7 +258,6 @@ def build_pages():
   </div>
 
   <main class="layout">
-    <!-- LEFT SIDEBAR -->
     <aside>
       <div class="panel" id="slips">
         <div class="panel-title">
@@ -520,7 +283,6 @@ def build_pages():
       </div>
     </aside>
 
-    <!-- MAIN CONTENT -->
     <section>
       <div class="panel">
         <div class="panel-title">
@@ -551,24 +313,17 @@ def build_pages():
   <script>
     const DATA = {data_json_str};
 
-    let state = {{
-      date: 'ALL',
-      market: 'ALL',
-      tier: 'ALL',
-      search: ''
-    }};
+    let state = {{ date: 'ALL', market: 'ALL', tier: 'ALL', search: '' }};
 
     function init() {{
       document.getElementById('statusText').textContent =
-        `Last synced: ${{DATA.updated_utc}} • Total Fixtures: ${{DATA.fixtures.length}}`;
+        `Last synced: ${{DATA.updated_utc}} • Total Analyzed Fixtures: ${{DATA.fixtures.length}}`;
 
-      // Populate Archive
       const archEl = document.getElementById('archiveList');
       archEl.innerHTML = DATA.archives.map(f =>
         `<li><a href="reports/${{f}}" target="_blank">${{f}}</a></li>`
       ).join('') || '<li>No PDF issues yet.</li>';
 
-      // Populate Slip Selector
       const slipSel = document.getElementById('slipDateSelect');
       if (DATA.slips.length) {{
         slipSel.innerHTML = DATA.slips.map((s, idx) =>
@@ -577,10 +332,9 @@ def build_pages():
         slipSel.addEventListener('change', e => renderSlip(Number(e.target.value)));
         renderSlip(0);
       }} else {{
-        document.getElementById('slipContainer').innerHTML = '<p style="color:#94a3b8;font-size:0.85rem;">Run pipeline to generate daily slips.</p>';
+        document.getElementById('slipContainer').innerHTML = '<p style="color:#94a3b8;font-size:0.85rem;">No slips generated yet.</p>';
       }}
 
-      // Populate Date Bar
       const uniqueDates = [...new Set(DATA.fixtures.map(f => f.date))].sort();
       const dateBar = document.getElementById('dateBar');
       let dateHtml = `<div class="date-tab active" data-date="ALL"><strong>ALL DAYS</strong>${{DATA.fixtures.length}} matches</div>`;
@@ -599,7 +353,6 @@ def build_pages():
         }});
       }});
 
-      // Market Pills
       document.querySelectorAll('#marketPills .pill').forEach(btn => {{
         btn.addEventListener('click', () => {{
           document.querySelectorAll('#marketPills .pill').forEach(b => b.classList.remove('active'));
@@ -609,7 +362,6 @@ def build_pages():
         }});
       }});
 
-      // Search Input
       document.getElementById('searchInput').addEventListener('input', e => {{
         state.search = e.target.value.toLowerCase().trim();
         renderFixtures();
@@ -621,6 +373,8 @@ def build_pages():
     function renderSlip(idx) {{
       const s = DATA.slips[idx];
       if (!s) return;
+      const stakeVal = Number(document.getElementById('stakeInput')?.value || 100);
+      const payout = (stakeVal * Number(s.combined_odds)).toFixed(2);
       const legsHtml = s.legs.map(l => `
         <div class="slip-leg">
           <div class="slip-leg-top">
@@ -634,8 +388,6 @@ def build_pages():
         </div>
       `).join('');
 
-      const stakeVal = Number(document.getElementById('stakeInput')?.value || 100);
-      const payout = (stakeVal * Number(s.combined_odds)).toFixed(2);
       document.getElementById('slipContainer').innerHTML = `
         <div class="slip-meta">
           <span>Combined Odds: <strong style="color:#4ade80;">${{s.combined_odds}}</strong></span>
