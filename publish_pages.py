@@ -33,7 +33,7 @@ def extract_from_pdf(pdf_path):
         slip_date, comb_odds, joint_conf = header_m.groups()
         legs = []
         leg_pattern = re.finditer(
-            r"(\d{2}:\d{2})\s*\n\s*\|\s*(.+?)\n\[(FULL HISTORY|PARTIAL HISTORY|NO HISTORY - ODDS ONLY)\]\s*\n\s*\|\s*(.+?)\n\s*\|\s*([\d.]+)\s*\n\((Betika|OdiBets|Equal \(Both\))\)\s*\n\s*\|\s*([\d.]+%)\s*\|?\s*EV\s*([+\-\d.%]+)\s*\nxG\s*([\d.\s\-]+)",
+            r"(\d{2}:\d{2})\s*\n\s*\|\s*(.+?)\n\[(FULL HISTORY|PARTIAL HISTORY|NO HISTORY[^\]]*)\]\s*\n\s*\|\s*(.+?)\n\s*\|\s*([\d.]+)\s*\n\((Betika|OdiBets|Equal \(Both\))\)\s*\n\s*\|\s*([\d.]+%)\s*\|?\s*EV\s*([+\-\d.%]+)\s*\nxG\s*([^\n]+)",
             block,
         )
         for m in leg_pattern:
