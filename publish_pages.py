@@ -24,7 +24,7 @@ def extract_from_pdf(pdf_path):
     slips = []
     slip_blocks = re.split(r"MATCHDAY SLIP:\s*", full_text)[1:]
     for block in slip_blocks:
-        header_m = re.match(
+        header_m = re.search(
             r"(\d{4}-\d{2}-\d{2})\s*\|\s*COMBINED ODDS:\s*([\d.]+)\s*\|\s*JOINT CONFIDENCE:\s*([\d.]+%)",
             block,
         )
@@ -32,25 +32,27 @@ def extract_from_pdf(pdf_path):
             continue
         slip_date, comb_odds, joint_conf = header_m.groups()
         legs = []
-        leg_pattern = re.finditer(
-            r"(\d{2}:\d{2})\s*\n\s*\|\s*(.+?)\n\[(FULL HISTORY|PARTIAL HISTORY|NO HISTORY[^\]]*)\]\s*\n\s*\|\s*(.+?)\n\s*\|\s*([\d.]+)\s*\n\((Betika|OdiBets|Equal \(Both\))\)\s*\n\s*\|\s*([\d.]+%)\s*\|?\s*EV\s*([+\-\d.%]+)\s*\nxG\s*([^\n]+)",
-            block,
-            re.DOTALL,
-        )
-        for m in leg_pattern:
-            legs.append(
-                {
-                    "time": m.group(1).strip(),
-                    "match": " ".join(m.group(2).split()),
-                    "history": m.group(3).strip(),
-                    "selection": " ".join(m.group(4).split()).replace("_", " "),
-                    "odd": m.group(5).strip(),
-                    "bookie": m.group(6).strip(),
-                    "prob": m.group(7).strip(),
-                    "ev": m.group(8).strip(),
-                    "xg": " ".join(m.group(9).split()),
-                }
+        chunks = re.split(r"(?=\b\d{2}:\d{2}\s*\n\s*\|)", block)
+        for ch in chunks:
+            m = re.search(
+                r"(\d{2}:\d{2})\s*\|\s*(.+?)\[(FULL HISTORY|PARTIAL HISTORY|NO HISTORY[^\]]*)\]\s*\|\s*(.+?)\|\s*([\d.]+)\s*\((Betika|OdiBets|Equal \(Both\))\)\s*\|\s*([\d.]+%)\s*\|?\s*EV\s*([+\-\d.%]+)\s*xG\s*([^\n]+)",
+                ch,
+                re.DOTALL,
             )
+            if m:
+                legs.append(
+                    {
+                        "time": m.group(1).strip(),
+                        "match": " ".join(m.group(2).split()),
+                        "history": " ".join(m.group(3).split()),
+                        "selection": " ".join(m.group(4).split()).replace("_", " "),
+                        "odd": m.group(5).strip(),
+                        "bookie": m.group(6).strip(),
+                        "prob": m.group(7).strip(),
+                        "ev": m.group(8).strip(),
+                        "xg": " ".join(m.group(9).split()),
+                    }
+                )
         if legs:
             slips.append(
                 {
