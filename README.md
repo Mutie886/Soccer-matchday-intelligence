@@ -1,6 +1,7 @@
 # Suku Sports Engine
 
 Automated multi-bookmaker odds discrepancy engine, Dixon-Coles Bayesian form model, self-auditing tracker, and PDF Matchday Magazine publisher.
+https://mutie886.github.io/Soccer-matchday-intelligence/
 
 ## Architecture
 1. **`betika_scraper/`** — Pre-match soccer ingestion & Betradar market standardization (`data/betika_odds.db`)
