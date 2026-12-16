@@ -35,6 +35,7 @@ def extract_from_pdf(pdf_path):
         leg_pattern = re.finditer(
             r"(\d{2}:\d{2})\s*\n\s*\|\s*(.+?)\n\[(FULL HISTORY|PARTIAL HISTORY|NO HISTORY[^\]]*)\]\s*\n\s*\|\s*(.+?)\n\s*\|\s*([\d.]+)\s*\n\((Betika|OdiBets|Equal \(Both\))\)\s*\n\s*\|\s*([\d.]+%)\s*\|?\s*EV\s*([+\-\d.%]+)\s*\nxG\s*([^\n]+)",
             block,
+            re.DOTALL,
         )
         for m in leg_pattern:
             legs.append(
@@ -631,12 +632,21 @@ def build_pages():
         </div>
       `).join('');
 
+      const stakeVal = Number(document.getElementById('stakeInput')?.value || 100);
+      const payout = (stakeVal * Number(s.combined_odds)).toFixed(2);
       document.getElementById('slipContainer').innerHTML = `
         <div class="slip-meta">
           <span>Combined Odds: <strong style="color:#4ade80;">${{s.combined_odds}}</strong></span>
           <span>Confidence: <strong>${{s.joint_confidence}}</strong></span>
         </div>
         ${{legsHtml}}
+        <div style="margin-top:0.75rem;padding:0.65rem;background:#0f172a;border:1px solid #334155;border-radius:6px;display:flex;align-items:center;justify-content:space-between;gap:0.5rem;font-size:0.82rem;">
+          <label style="color:#94a3b8;">Stake:
+            <input id="stakeInput" type="number" min="1" value="${{stakeVal}}" oninput="renderSlip(${{idx}})"
+              style="width:72px;margin-left:4px;padding:0.25rem 0.4rem;background:#1e293b;border:1px solid #475569;color:#fff;border-radius:4px;font-weight:700;" />
+          </label>
+          <div>Est. Return: <strong style="color:#facc15;font-size:0.95rem;">${{payout}}</strong></div>
+        </div>
       `;
     }}
 
