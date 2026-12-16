@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Local SQLite databases & temporary caches
+data/*.db
+data/*.db-journal
+data/*.sqlite
+.env
+
+# OS files
+.DS_Store
+Thumbs.db
